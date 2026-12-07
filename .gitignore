@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+*.egg-info/
+build/
+dist/
+results/runs/
+data/samples/*.png
+data/samples/*.json
+
+# 不放到公開 GitHub：規劃書、報告、實驗結果、備份（只公開程式與筆記本）
+results/
+docs/*
+!docs/run-on-gpu.md
+

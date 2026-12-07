@@ -1,0 +1,47 @@
+[project]
+name = "glyphfix"
+version = "0.1.0"
+description = "繁中 GlyphFix：繁體中文文字生成的閉環修正系統（最小可行性原型）"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+license = { text = "MIT" }
+dependencies = [
+  "numpy>=2.0",
+  "pillow>=10.0",
+  "opencv-python-headless>=4.9",
+  "scikit-image>=0.24",
+  "rapidocr>=3.10",
+  "onnxruntime>=1.18",
+  "opencc>=1.1.9",
+  "pyyaml>=6.0",
+  "jsonschema>=4.20",
+  "scipy>=1.11",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+app = ["gradio>=6.0"]
+# 下列依賴只在有 GPU 的環境（Colab／Mac）安裝；會下載 PyTorch 與模型權重
+lpips = ["torch>=2.3", "lpips>=0.1.4"]
+diffusion = [
+  "torch>=2.3",
+  "diffusers>=0.42",
+  "transformers",
+  "accelerate",
+  "bitsandbytes; sys_platform != 'darwin'",
+  "python-dotenv>=1.0",
+]
+
+[project.scripts]
+glyphfix = "glyphfix.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

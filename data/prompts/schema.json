@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GlyphFix 繁中文字生成測試集（每行一筆）",
+  "type": "object",
+  "required": ["id", "target_text", "scene", "prompt", "difficulty", "tags", "auto", "source", "annotations"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {"type": "string", "pattern": "^tw-[0-9]{4}$", "description": "tw-0001 起編，最多可擴充到 tw-9999"},
+    "target_text": {"type": "string", "minLength": 1, "maxLength": 16, "description": "要出現在圖中的繁體文字"},
+    "scene": {"type": "string", "minLength": 4, "description": "場景描述（不含目標文字）"},
+    "prompt": {"type": "string", "description": "依模板組合的完整提示，保存以利重現"},
+    "difficulty": {"type": "integer", "enum": [1, 2, 3], "description": "由 difficulty_rule 計算"},
+    "tags": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "st_confusable", "no_st_variant", "high_complexity", "rare", "taiwan_term",
+          "one_to_many", "blog_reported_failure", "control",
+          "signage", "packaging", "poster", "street", "menu", "screen", "stone_carving", "notice"
+        ]
+      }
+    },
+    "auto": {
+      "type": "object",
+      "required": ["char_count", "st_confusable_chars", "simplified_forms", "complexity", "high_complexity_chars"],
+      "properties": {
+        "char_count": {"type": "integer", "minimum": 1},
+        "st_confusable_chars": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 1}},
+        "simplified_forms": {"type": "object", "additionalProperties": {"type": "string"}},
+        "complexity": {"type": "object", "additionalProperties": {"type": "integer"}},
+        "high_complexity_chars": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": ["type", "license"],
+      "properties": {
+        "type": {"type": "string", "enum": ["author_written", "derived_public", "collected"]},
+        "license": {"type": "string"},
+        "note": {"type": "string"}
+      }
+    },
+    "annotations": {
+      "type": "array",
+      "description": "人工標註：每張生成圖一筆。char_labels 長度須等於目標字數。",
+      "items": {
+        "type": "object",
+        "required": ["image_id", "group", "seed", "iteration", "annotator", "human_text", "char_labels", "annotated_at"],
+        "additionalProperties": false,
+        "properties": {
+          "image_id": {"type": "string"},
+          "group": {"type": "string", "enum": ["A", "B", "C", "D"]},
+          "seed": {"type": "integer"},
+          "iteration": {"type": "integer", "minimum": 0},
+          "annotator": {"type": "string"},
+          "human_text": {"type": ["string", "null"], "description": "標註者讀到的文字；無法辨識的字以 □ 表示"},
+          "char_labels": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["index", "label"],
+              "properties": {
+                "index": {"type": "integer", "minimum": 0},
+                "label": {"type": "string", "enum": ["correct", "st_mixed", "missing_stroke", "wrong_char", "fake_char", "missing_char"]},
+                "observed": {"type": ["string", "null"]},
+                "certainty": {"type": "integer", "enum": [1, 2, 3], "description": "1=不確定 3=確定"}
+              }
+            }
+          },
+          "extra_chars": {"type": "integer", "minimum": 0},
+          "background_damage": {"type": ["integer", "null"], "enum": [0, 1, 2, null], "description": "0=無 1=輕微 2=明顯"},
+          "notes": {"type": ["string", "null"]},
+          "annotated_at": {"type": "string", "format": "date"}
+        }
+      }
+    }
+  }
+}

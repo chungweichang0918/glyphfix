@@ -1,0 +1,24 @@
+# 20 組示範提示的作者原始表。自動欄位（簡繁可混淆字、複雜度、難度）由
+#   glyphfix build-prompts
+# 計算後寫入 demo20.jsonl。擴充到約 200 筆時，只需在此表新增列。
+# 標籤說明見 docs/proposal.md 第 12 節。blog_reported_failure 表示該字曾在 TingYu (2026) 部落格實測中被點名不穩。
+- {id: tw-0001, target: 臺北車站, scene: 火車站入口上方的大型招牌，傍晚，路人經過, tags: [taiwan_term, signage]}
+- {id: tw-0002, target: 體育館, scene: 學校體育館外牆的金屬立體字招牌，晴天, tags: [signage]}
+- {id: tw-0003, target: 鳳梨酥, scene: 糕餅店禮盒包裝的正面，紅色與金色設計, tags: [taiwan_term, packaging]}
+- {id: tw-0004, target: 捷運站出口, scene: 地下捷運站出口的指示燈箱, tags: [taiwan_term, signage]}
+- {id: tw-0005, target: 牛肉麵, scene: 夜晚小吃店門口的木製招牌, tags: [taiwan_term, one_to_many, signage]}
+- {id: tw-0006, target: 鬱金香花展, scene: 植物園入口的活動海報, tags: [poster]}
+- {id: tw-0007, target: 龜山島, scene: 宜蘭海邊的觀光指示牌, tags: [taiwan_term, signage]}
+- {id: tw-0008, target: 蚵仔煎, scene: 夜市攤位上方的手寫菜單看板, tags: [taiwan_term, blog_reported_failure, menu]}
+- {id: tw-0009, target: 濱海公路, scene: 海岸公路旁的綠色道路指示牌, tags: [blog_reported_failure, street]}
+- {id: tw-0010, target: 衛生紙特價, scene: 超市貨架上的促銷價格牌, tags: [blog_reported_failure, signage]}
+- {id: tw-0011, target: 藥局, scene: 街角藥局的綠色燈箱招牌, tags: [signage]}
+- {id: tw-0012, target: 圖書館, scene: 大學圖書館正門上方的石刻字, tags: [stone_carving]}
+- {id: tw-0013, target: 歡迎光臨, scene: 便利商店自動門上的貼紙, tags: [taiwan_term, signage]}
+- {id: tw-0014, target: 鹽酥雞, scene: 夜市攤車上的霓虹燈招牌, tags: [taiwan_term, signage]}
+- {id: tw-0015, target: 機車停車場, scene: 路邊停車場入口的告示牌, tags: [taiwan_term, street]}
+- {id: tw-0016, target: 颱風警報, scene: 電視新聞畫面下方的標題字幕條, tags: [taiwan_term, screen]}
+- {id: tw-0017, target: 日月潭, scene: 湖畔的木製觀光指示牌，清晨薄霧, tags: [taiwan_term, control, signage]}
+- {id: tw-0018, target: 豐年祭, scene: 部落祭典的宣傳海報，色彩鮮豔, tags: [taiwan_term, poster]}
+- {id: tw-0019, target: 饕餮盛宴, scene: 高級餐廳門口的黑色立牌, tags: [rare, signage]}
+- {id: tw-0020, target: 讀書會報名, scene: 社區活動中心布告欄上的公告, tags: [notice]}

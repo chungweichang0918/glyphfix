@@ -1,0 +1,64 @@
+# 核心測試集 60 筆的作者原始表（前 20 筆與 demo20 相同）。自動欄位由
+#   glyphfix build-prompts --source data/prompts/core60_source.yaml --out data/prompts/core60.jsonl
+# 計算。rare 標籤是作者判斷「可能不在常用字表」的字，字表核對後可能調整（待確認）。
+# 不含真實店名、品牌、官方文件與證件。
+- {id: tw-0001, target: 臺北車站, scene: 火車站入口上方的大型招牌，傍晚，路人經過, tags: [taiwan_term, signage]}
+- {id: tw-0002, target: 體育館, scene: 學校體育館外牆的金屬立體字招牌，晴天, tags: [signage]}
+- {id: tw-0003, target: 鳳梨酥, scene: 糕餅店禮盒包裝的正面，紅色與金色設計, tags: [taiwan_term, packaging]}
+- {id: tw-0004, target: 捷運站出口, scene: 地下捷運站出口的指示燈箱, tags: [taiwan_term, signage]}
+- {id: tw-0005, target: 牛肉麵, scene: 夜晚小吃店門口的木製招牌, tags: [taiwan_term, one_to_many, signage]}
+- {id: tw-0006, target: 鬱金香花展, scene: 植物園入口的活動海報, tags: [poster]}
+- {id: tw-0007, target: 龜山島, scene: 宜蘭海邊的觀光指示牌, tags: [taiwan_term, signage]}
+- {id: tw-0008, target: 蚵仔煎, scene: 夜市攤位上方的手寫菜單看板, tags: [taiwan_term, blog_reported_failure, menu]}
+- {id: tw-0009, target: 濱海公路, scene: 海岸公路旁的綠色道路指示牌, tags: [blog_reported_failure, street]}
+- {id: tw-0010, target: 衛生紙特價, scene: 超市貨架上的促銷價格牌, tags: [blog_reported_failure, signage]}
+- {id: tw-0011, target: 藥局, scene: 街角藥局的綠色燈箱招牌, tags: [signage]}
+- {id: tw-0012, target: 圖書館, scene: 大學圖書館正門上方的石刻字, tags: [stone_carving]}
+- {id: tw-0013, target: 歡迎光臨, scene: 便利商店自動門上的貼紙, tags: [taiwan_term, signage]}
+- {id: tw-0014, target: 鹽酥雞, scene: 夜市攤車上的霓虹燈招牌, tags: [taiwan_term, signage]}
+- {id: tw-0015, target: 機車停車場, scene: 路邊停車場入口的告示牌, tags: [taiwan_term, street]}
+- {id: tw-0016, target: 颱風警報, scene: 電視新聞畫面下方的標題字幕條, tags: [taiwan_term, screen]}
+- {id: tw-0017, target: 日月潭, scene: 湖畔的木製觀光指示牌，清晨薄霧, tags: [taiwan_term, control, signage]}
+- {id: tw-0018, target: 豐年祭, scene: 部落祭典的宣傳海報，色彩鮮豔, tags: [taiwan_term, poster]}
+- {id: tw-0019, target: 饕餮盛宴, scene: 高級餐廳門口的黑色立牌, tags: [rare, signage]}
+- {id: tw-0020, target: 讀書會報名, scene: 社區活動中心布告欄上的公告, tags: [notice]}
+- {id: tw-0021, target: 珍珠奶茶, scene: 手搖飲料店櫃檯上方的菜單燈箱, tags: [taiwan_term, menu]}
+- {id: tw-0022, target: 滷肉飯, scene: 小吃店牆上的紅底白字價目表, tags: [taiwan_term, menu]}
+- {id: tw-0023, target: 臭豆腐, scene: 夜市攤位上方的布條招牌, tags: [taiwan_term, signage]}
+- {id: tw-0024, target: 餐廳, scene: 飯店一樓餐廳入口的金屬門牌, tags: [blog_reported_failure, signage]}
+- {id: tw-0025, target: 海闊天空, scene: 海邊民宿外牆上的木頭立體字, tags: [blog_reported_failure, signage]}
+- {id: tw-0026, target: 護膚乳液, scene: 保養品瓶身正面的標籤, tags: [blog_reported_failure, packaging]}
+- {id: tw-0027, target: 頭髮護理, scene: 美髮沙龍玻璃門上的貼字, tags: [one_to_many, signage]}
+- {id: tw-0028, target: 發票兌獎, scene: 便利商店櫃檯上的小立牌, tags: [taiwan_term, one_to_many, notice]}
+- {id: tw-0029, target: 乾麵, scene: 麵店門口的手寫黑板菜單, tags: [taiwan_term, one_to_many, menu]}
+- {id: tw-0030, target: 颱風假, scene: 手機螢幕上的新聞推播通知, tags: [taiwan_term, one_to_many, screen]}
+- {id: tw-0031, target: 鐵路便當, scene: 火車站內便當店的招牌, tags: [taiwan_term, signage]}
+- {id: tw-0032, target: 悠遊卡加值機, scene: 捷運站內機器上方的標示牌, tags: [taiwan_term, signage]}
+- {id: tw-0033, target: 垃圾不落地, scene: 社區公布欄上的宣導海報, tags: [taiwan_term, poster]}
+- {id: tw-0034, target: 資源回收, scene: 回收桶正面的標籤貼紙, tags: [taiwan_term, packaging]}
+- {id: tw-0035, target: 博愛座, scene: 公車座位上方的貼紙, tags: [taiwan_term, signage]}
+- {id: tw-0036, target: 禁止停車, scene: 巷口鐵捲門上的紅色告示, tags: [street, notice]}
+- {id: tw-0037, target: 請勿餵食鴿子, scene: 公園草地旁的告示牌, tags: [notice]}
+- {id: tw-0038, target: 小心地滑, scene: 商場走道上的黃色立牌, tags: [notice]}
+- {id: tw-0039, target: 營業時間, scene: 店面玻璃門上的白色貼字, tags: [signage]}
+- {id: tw-0040, target: 歡迎蒞臨指導, scene: 校門口上方的紅布條, tags: [taiwan_term, poster]}
+- {id: tw-0041, target: 畢業典禮, scene: 禮堂舞台上方的橫幅, tags: [poster]}
+- {id: tw-0042, target: 學術研討會, scene: 會議廳講台後方的背板, tags: [poster]}
+- {id: tw-0043, target: 鹽埕區, scene: 街頭的綠底白字路名牌, tags: [taiwan_term, street]}
+- {id: tw-0044, target: 淡水老街, scene: 觀光街道入口的牌樓, tags: [taiwan_term, street]}
+- {id: tw-0045, target: 阿里山森林鐵路, scene: 山中車站月台上的站名牌, tags: [taiwan_term, signage]}
+- {id: tw-0046, target: 蘭嶼飛魚季, scene: 海島部落活動的宣傳海報, tags: [taiwan_term, poster]}
+- {id: tw-0047, target: 澎湖跨海大橋, scene: 橋頭的石碑刻字, tags: [taiwan_term, stone_carving]}
+- {id: tw-0048, target: 龍鳳呈祥, scene: 喜餅禮盒上的燙金字, tags: [packaging]}
+- {id: tw-0049, target: 囍宴會館, scene: 婚宴會館門口的橫式招牌, tags: [rare, signage]}
+- {id: tw-0050, target: 魑魅魍魎, scene: 奇幻小說的封面, tags: [rare, poster]}
+- {id: tw-0051, target: 犇羴鱻火鍋, scene: 火鍋店門口的霓虹招牌, tags: [rare, signage]}
+- {id: tw-0052, target: 氤氳溫泉, scene: 溫泉旅館入口的布簾, tags: [rare, signage]}
+- {id: tw-0053, target: 一二三木頭人, scene: 兒童遊戲區地墊上的印字, tags: [signage]}
+- {id: tw-0054, target: 大小山水, scene: 水墨畫展覽入口的立牌, tags: [control, poster]}
+- {id: tw-0055, target: 天天好心情, scene: 白色咖啡杯上的印字, tags: [control, packaging]}
+- {id: tw-0056, target: 手工皂, scene: 市集攤位上的小木牌, tags: [control, signage]}
+- {id: tw-0057, target: 嚴禁煙火, scene: 加油站柱子上的紅色警告標誌, tags: [notice]}
+- {id: tw-0058, target: 歡慶雙十國慶煙火晚會, scene: 廣場舞台後方的活動背板, tags: [taiwan_term, poster]}
+- {id: tw-0059, target: 憑發票兌換贈品乙份, scene: 百貨公司服務台的活動立牌, tags: [taiwan_term, one_to_many, notice]}
+- {id: tw-0060, target: 請攜帶健保卡與身分證, scene: 診所掛號櫃檯上的告示, tags: [taiwan_term, notice]}

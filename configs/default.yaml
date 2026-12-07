@@ -1,0 +1,99 @@
+# GlyphFix 預設設定。所有門檻都是「初始值」，需要用人工標註子集校準（見 docs/proposal.md 第 11 節）。
+
+fonts:
+  # 字形模板用字型。Noto Sans TC 為 SIL OFL 1.1。若路徑不存在，程式會依序嘗試 fallback。
+  traditional: C:/Windows/Fonts/NotoSansTC-VF.ttf
+  simplified: C:/Windows/Fonts/NotoSansSC-VF.ttf
+  # 可變字型的字重（100–900）。字型預設是 Thin（100），比生成圖常見的字細很多，所以改用 Medium。
+  weight: 500
+  # Colab／macOS／Linux：筆記本或 README 的步驟會把字型下載到專案的 fonts/ 資料夾
+  fallback_traditional:
+    - fonts/NotoSansTC-VF.ttf
+  fallback_simplified:
+    - fonts/NotoSansSC-VF.ttf
+
+ocr:
+  engine: rapidocr          # rapidocr | static（測試用）
+  min_line_score: 0.3
+
+classification:
+  # 字形比對先把兩邊骨架化（筆畫細化成 1 像素），所以不受字重影響。
+  # 以下初始值依合成樣本的實測分佈設定（2026-12-05 重新校準，見 results/feasibility-report.md 第 5 節）；
+  # 真實生成圖的字型與筆觸不同，必須用人工標註子集重新校準。
+  valid_char_conf: 0.60     # OCR 信心 ≥ 此值，且輸出為合法漢字 → 視為「寫成另一個真字」
+  self_match_f1: 0.90       # 字框影像與「OCR 讀到的字」模板 f1 ≥ 此值 → 圖中確實是另一個真字（錯字）
+  subset_precision: 0.95    # 生成字的骨架幾乎都落在目標模板骨架附近（精確率高）
+  missing_recall_max: 0.93  # 但目標模板骨架只被覆蓋一部分（召回率低於此值）→ 缺筆畫
+  missing_recall_min: 0.40  # 召回率太低則不是缺筆畫，而是字形崩壞
+  ink_min_ratio: 0.02       # 字框內墨水比例低於此值 → 視為空白（漏字）
+  glyph_tolerance_px: 3     # 骨架比對的容許位移（像素，以 64×64 正規化後計）
+
+# 臺灣用字中「可接受的異體／俗寫」，不計為錯誤，也不計入簡繁混淆。
+# key 為目標字，value 為可接受的替代字。
+acceptable_variants:
+  臺: [台]
+  裡: [裏]
+  著: [着]
+  峰: [峯]
+  群: [羣]
+# 注意：「颱→台」「體→体」仍屬簡化，不在白名單內。白名單內容為假設，待以教育部異體字資料核對。
+
+# 依錯誤類型的修正策略（見 docs/proposal.md 第 10 節）
+# mask_scope: char = 單字框；word = 整個目標字串所在行
+# dilation: 遮罩外擴比例（相對字框邊長）
+# guidance: 字形引導強度 0–1（擴散重繪時對應 ControlNet/字形權重）
+# denoise: 擴散重繪時的 denoise strength（SDEdit），越高改動越多
+# max_retries: 此類錯誤最多重試次數；每次失敗依 escalate 調整
+strategies:
+  st_mixed:        # 簡繁混用：字形結構正確只是用了簡化字，需要強字形引導
+    mask_scope: char
+    dilation: 0.10
+    guidance: 0.90
+    denoise: 0.75
+    max_retries: 3
+    escalate: {dilation: 0.05, guidance: 0.05, denoise: 0.05}
+  missing_stroke:  # 缺筆畫：大部分筆畫正確，低 denoise 保留風格，只補筆畫
+    mask_scope: char
+    dilation: 0.05
+    guidance: 0.80
+    denoise: 0.50
+    max_retries: 3
+    escalate: {dilation: 0.05, guidance: 0.05, denoise: 0.10}
+  wrong_char:      # 錯字：寫成另一個真字，需要完整重寫該字
+    mask_scope: char
+    dilation: 0.15
+    guidance: 0.90
+    denoise: 0.80
+    max_retries: 3
+    escalate: {dilation: 0.05, guidance: 0.05, denoise: 0.05}
+  fake_char:       # 假字：結構崩壞，常連帶影響相鄰字，改用整行遮罩
+    mask_scope: word
+    dilation: 0.20
+    guidance: 1.00
+    denoise: 0.90
+    max_retries: 2
+    escalate: {dilation: 0.05, guidance: 0.00, denoise: 0.05}
+  missing_char:    # 漏字：需重新排版整行
+    mask_scope: word
+    dilation: 0.20
+    guidance: 1.00
+    denoise: 0.90
+    max_retries: 2
+    escalate: {dilation: 0.05, guidance: 0.00, denoise: 0.05}
+  extra_char:      # 多字：擦除多出的字（不貼字形）
+    mask_scope: char
+    dilation: 0.10
+    guidance: 0.00
+    denoise: 0.90
+    max_retries: 2
+    escalate: {dilation: 0.05, guidance: 0.00, denoise: 0.05}
+
+acceptance:
+  min_cer_gain: 0.0001      # 新 CER 必須嚴格小於舊 CER
+  min_ssim_outside: 0.97    # 遮罩外 SSIM 下限
+  max_lpips_outside: 0.05   # 遮罩外 LPIPS 上限（未安裝 lpips 時跳過並記錄）
+
+loop:
+  max_target_len: 16        # 目標文字超過此長度就回報不支援，不嘗試修正
+  max_iterations: 3         # 整張圖最多修正輪數
+  patience: 2               # 連續幾輪沒有被接受的修正就停止
