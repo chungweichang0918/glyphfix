@@ -17,23 +17,20 @@
 
 步驟：
 1. 開啟固定連結 <https://colab.research.google.com/github/chungweichang0918/glyphfix/blob/main/notebooks/glyphfix_colab.ipynb>，
-   執行階段類型選 **T4 GPU**。筆記本第 3 步會從 GitHub 下載最新版程式並印出版本（commit），不用上傳檔案；
-   GitHub 連不上時才改用雲端硬碟「我的雲端硬碟」最上層的 `glyphfix_colab.zip`，或請你上傳。（2026-12-07 起）
-3. 由上到下執行。第 6 格（selfcheck）會印出生成與重繪各花幾秒，據此決定第 8 格要跑幾筆。
-4. 結果存在雲端硬碟的 `glyphfix_results/`：
+   執行階段類型選 **T4 GPU**。筆記本 1-3 會從 GitHub 下載最新版程式並印出版本（commit），不用上傳檔案。
+2. 由上到下執行：1 環境準備 → 2 自我檢查 → 3 實驗（3-1 A 組 → 3-2、3-3 選定 denoise → 3-4～3-7 P、D、C、B
+   → 3-8 三次實際操作測試 → 3-9、3-10 生成參數比較 → 3-11 消融，選做）→ 4 彙總。
+3. 結果存在雲端硬碟的 `glyphfix_results/`：
    - `selfcheck/`、`three_tests/`（含 `three_tests.md`）
    - `A/`、`P/`、`D/`、`C/`、`B/`：每張圖的 PNG、評分 `_rec.json`、修正紀錄 `_log.json`
    - `sweep/`、`denoise/`：參數比較
    - `summary.md`、`summary.json`、`records.csv`：彙總表
 
 精度固定 bf16（fp16 會讓 Z-Image 溢位成 NaN）。筆記本預設解析度 768（1024 實測每張 196 秒，768 為 135 秒）。
-各格的預估時間與建議的分天順序，寫在筆記本的「時間規劃」一格。
-2026-12-05 起分析程式支援直書與多行排版（分析版本 2）。在這之前生成的 A 組圖，要先執行
-`python -m glyphfix.experiments rescore --out OUT` 重新評分（只需 CPU），再跑其他組。
-修正程式第 2 版（2026-12-05）：D 組的重繪 denoise 改由實驗決定。順序為 `denoise`（9c）→ `calibrate` →
-P → D → C → B → `three-tests`；`calibrate` 依「接受數最多、同分取較低」選值，寫入 `OUT/calibration.json`，
-之後各組自動以它為 denoise 上限。舊版修正程式的 P／D／C 結果會自動重做。
-免費 Colab 可能中途斷線：重新連線後從第 2 格重跑即可，已完成的圖會跳過。
+各格的預估時間寫在該格第一行的註解。
+D 組的重繪 denoise 由 3-2（`denoise`）、3-3（`calibrate`）決定：接受數最多者，同分取較低值，寫入 `OUT/calibration.json`，
+之後各組自動以它為 denoise 上限。分析或修正程式改版時，舊版的評分與 P／D／C 結果會自動重做（B 組除外）。
+Colab 可能中途斷線：重新連線後先跑第 1 節，再回到中斷的那格，已完成的圖會跳過。
 
 ## B. Mac mini（Apple Silicon）：跑原版模型（2026-12-05 實測失敗，暫停）
 
