@@ -10,7 +10,8 @@ TAICA「生成式 AI：文字與圖像生成的原理與實務」期末專案。
 - 可行性報告（只記錄實際執行結果）：[results/feasibility-report.md](results/feasibility-report.md)
 - 概念圖：[docs/figures/](docs/figures/)
 
-GitHub 上只放程式、設定、提示詞與 Colab 筆記本；上面的規劃書、報告與實驗結果不在公開 repo 中。
+GitHub 上只放程式、設定、提示詞與 Colab 筆記本；上面的規劃書與報告不在公開 repo 中。
+Colab 實驗結果放在 [Release `results`](https://github.com/chungweichang0918/glyphfix/releases/tag/results)，筆記本預設會自動下載。
 
 > **目前狀態（2026-12-07）**：本機（CPU）已跑通閉環、實驗腳本與 Web App（「合成後端」：程式合成的圖 + 字形貼入）。
 > Z-Image 的生成與局部重繪已在 Colab T4 上執行正式實驗，做法見 [docs/run-on-gpu.md](docs/run-on-gpu.md)。

@@ -18,6 +18,8 @@
 步驟：
 1. 開啟固定連結 <https://colab.research.google.com/github/chungweichang0918/glyphfix/blob/main/notebooks/glyphfix_colab.ipynb>，
    執行階段類型選 **T4 GPU**。筆記本 1-3 會從 GitHub 下載最新版程式並印出版本（commit），不用上傳檔案。
+   1-2 的 `SAVE_TO` 預設為 `'github'`：從 [Release `results`](https://github.com/chungweichang0918/glyphfix/releases/tag/results)
+   下載已完成的實驗結果，不需雲端硬碟授權（給老師或他人試用）；要跑新實驗並保留結果時改成 `'drive'`。
 2. 由上到下執行：1 環境準備 → 2 自我檢查 → 3 實驗（3-1 A 組 → 3-2、3-3 選定 denoise → 3-4～3-7 P、D、C、B
    → 3-8 三次實際操作測試 → 3-9、3-10 生成參數比較 → 3-11 消融，選做）→ 4 彙總。
 3. 結果存在雲端硬碟的 `glyphfix_results/`：
