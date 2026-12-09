@@ -790,13 +790,22 @@ def _fmt(x, p=4):
 def cmd_summarize(ctx: Context | None, args) -> None:
     root = Path(args.out)
     groups: dict[str, list[dict]] = {}
-    for d in sorted(p for p in root.iterdir() if p.is_dir() and p.name not in ("sweep", "denoise", "three_tests", "selfcheck")):
+    skipped: dict[str, int] = {}
+    for d in sorted(p for p in root.iterdir() if p.is_dir() and (p.name in ("A", "B", "C", "D", "P") or p.name.startswith("D-"))):
         recs = [read_json(p) for p in sorted(d.glob("*_rec.json"))]
+        if d.name not in ("A", "B"):
+            # 只用目前版本修正程式的結果；舊版殘留（例如換了消融樣本後沒重做的圖）不混進來
+            old = [r for r in recs if r.get("repair_version") != REPAIR_VERSION]
+            if old:
+                skipped[d.name] = len(old)
+            recs = [r for r in recs if r.get("repair_version") == REPAIR_VERSION]
         if recs:
             groups[d.name] = recs
     summary: dict[str, Any] = {"groups": {}, "paired": {}, "sweep": {}, "denoise": {}}
     lines = ["# 實驗結果彙總（由 glyphfix.experiments summarize 產生）", "",
              "所有數字都來自 OCR 自動評分，尚未經人工標註校正。", ""]
+    if skipped:
+        lines += ["略過舊版修正程式的紀錄：" + "、".join(f"{k} {v} 筆" for k, v in skipped.items()), ""]
     if groups:
         # 只比較各組都有的（id, seed），避免樣本不同造成的偏差。
         # B 組只跑種子 0（v4 起種子 1 只跑 A／P／D／C），不參與共同樣本的計算；D 與 B 的比較看配對檢定。
