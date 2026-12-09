@@ -15,7 +15,8 @@ from typing import Protocol
 import cv2
 import numpy as np
 
-from glyphfix.repair.glyph import ink_mask, render_glyph_in_box, render_vertical_in_box
+from glyphfix.repair.glyph import (ink_mask, match_weight, render_glyph_in_box, render_vertical_in_box,
+                                   stroke_width)
 from glyphfix.repair.mask import boxes_to_mask
 from glyphfix.types import Box, RepairPlan
 
@@ -56,18 +57,40 @@ def glyph_target_box(p: RepairPlan) -> Box:
     return Box(g.x0, ref.y0, g.x1, ref.y1)
 
 
+def reference_stroke(image: np.ndarray, ref: Box | None, exclude: Box) -> float:
+    """相鄰字的筆畫寬度（像素）：參考範圍（整行）去掉要修正的字框後量測；剩下的墨水太少就用整個參考範圍。
+
+    量到的寬度超過字框短邊 30% 時視為不可靠（二值化把背景當成墨水），回傳 0（用預設字重）。
+    """
+    if ref is None:
+        return 0.0
+    h, w = image.shape[:2]
+    r = ref.expand(0.0, w, h)
+    if r.w < 4 or r.h < 4:
+        return 0.0
+    ink = ink_mask(image[r.y0:r.y1, r.x0:r.x1])
+    rest = ink.copy()
+    rest[max(0, exclude.y0 - r.y0):max(0, exclude.y1 - r.y0), max(0, exclude.x0 - r.x0):max(0, exclude.x1 - r.x0)] = False
+    sw = stroke_width(rest if rest.sum() >= 0.3 * ink.sum() and rest.sum() >= 50 else ink)
+    return sw if sw <= 0.3 * min(exclude.w, exclude.h) else 0.0
+
+
 class GlyphPasteInpainter:
     name = "glyph_paste"
 
-    def __init__(self, font_path: str, feather_px: int = 3):
+    def __init__(self, font_path: str, feather_px: int = 3, match_stroke: bool = True):
         self.font_path = font_path
         self.feather_px = feather_px
+        self.match_stroke = match_stroke      # v4：依相鄰字的筆畫粗細挑字重
+        self.last_weights: list[int | None] = []
 
     def inpaint(self, image: np.ndarray, plans: list[RepairPlan], prompt: str = "",
                 seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
         img = np.asarray(image)[..., :3].astype(np.uint8).copy()
         h, w = img.shape[:2]
         allowed = np.zeros((h, w), bool)
+        src = img.copy()     # 量測相鄰字筆畫用原圖（前面的計畫可能已改動）
+        self.last_weights = []
         for p in plans:
             mb = p.mask_box
             if p.glyph_box.expand(0.0, w, h).w <= 0 or p.glyph_box.expand(0.0, w, h).h <= 0:
@@ -89,8 +112,14 @@ class GlyphPasteInpainter:
             out = erased.astype(np.float32)
             if p.glyph_text:
                 gb = glyph_target_box(p).expand(0.0, w, h)
-                render = render_vertical_in_box if (p.layout == "v" and len(p.glyph_text) > 1) else render_glyph_in_box
-                tmpl = np.asarray(render(p.glyph_text, self.font_path, gb.w, gb.h, fill=1.0), np.float32)
+                vertical = p.layout == "v" and len(p.glyph_text) > 1
+                weight = None
+                if self.match_stroke:
+                    weight = match_weight(p.glyph_text, self.font_path, gb.w, gb.h,
+                                          reference_stroke(src, p.ref_box, p.glyph_box), vertical)
+                self.last_weights.append(weight)
+                render = render_vertical_in_box if vertical else render_glyph_in_box
+                tmpl = np.asarray(render(p.glyph_text, self.font_path, gb.w, gb.h, fill=1.0, weight=weight), np.float32)
                 alpha = (255.0 - tmpl) / 255.0
                 patch = out[gb.y0:gb.y1, gb.x0:gb.x1]
                 out[gb.y0:gb.y1, gb.x0:gb.x1] = patch * (1 - alpha[..., None]) + fg[None, None, :] * alpha[..., None]

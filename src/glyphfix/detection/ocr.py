@@ -2,8 +2,10 @@
 
 - RapidOCREngine：原型實際使用（ONNX，CPU 可跑，內建 PP-OCR 系列模型）。
 - StaticOCREngine：單元測試用，回傳事先指定的結果。
-- 正式實驗計畫加入 PaddleOCREngine（lang=chinese_cht）與 TesseractEngine（chi_tra）做交叉驗證；
-  只要實作 `read(image) -> OCRResult` 即可替換，見 docs/proposal.md 第 8 節。
+- 交叉驗證（v4，2026-12-09）：設定檔的 ocr2 用同一套偵測、換成 PP-OCRv5 server 辨識模型（Apache-2.0），
+  只用來給最終結果打第二份分數，不參與修正迴圈。原計畫的 Tesseract chi_tra 未採用；
+  RapidOCR 內建的繁中專用模型（chinese_cht PP-OCRv3）字表 8421 字、缺「氤氳羴魑」，實測讀錯更多，也未採用。
+- 其他引擎只要實作 `read(image) -> OCRResult` 即可替換。
 """
 from __future__ import annotations
 
@@ -60,27 +62,97 @@ def char_size(line: OCRLine) -> float:
     return float(line.box.w if line.orientation == "v" else line.box.h)
 
 
+def split_cells(box: Box, n: int, vertical: bool) -> list[Box]:
+    """把 box 沿長邊切成 n 個字格。"""
+    out = []
+    for i in range(n):
+        if vertical:
+            out.append(Box(box.x0, box.y0 + round(box.h * i / n), box.x1, box.y0 + round(box.h * (i + 1) / n)))
+        else:
+            out.append(Box(box.x0 + round(box.w * i / n), box.y0, box.x0 + round(box.w * (i + 1) / n), box.y1))
+    return out
+
+
+def line_gaps(line: OCRLine, image: np.ndarray, word_boxes: bool) -> list[Box]:
+    """已讀的行內、沒有對應任何字的空段（長度 ≥ 0.7 個字且有墨水），切成字格回傳。
+
+    2026-12-09 人工評分：「鬱金香花展」左欄的偵測框涵蓋 3 個字格，卻只讀出「金花」，最上面的假字被略過。
+    只在 OCR 有給單字框時使用（平均切分的字框沒有位置資訊）。
+    """
+    if not word_boxes or not line.chars:
+        return []
+    from glyphfix.repair.glyph import ink_mask
+
+    v = line.orientation == "v"
+    lo = (lambda b: b.y0) if v else (lambda b: b.x0)
+    hi = (lambda b: b.y1) if v else (lambda b: b.x1)
+    size = float(np.median([hi(c.box) - lo(c.box) for c in line.chars]))
+    if size < 4:
+        return []
+    h, w = image.shape[:2]
+    lb = line.box.expand(0.0, w, h)
+    ink = ink_mask(image[lb.y0:lb.y1, lb.x0:lb.x1])
+    ref = float(np.median([ink[max(0, c.box.y0 - lb.y0):max(0, c.box.y1 - lb.y0),
+                               max(0, c.box.x0 - lb.x0):max(0, c.box.x1 - lb.x0)].mean() if c.box.w > 0 and c.box.h > 0 else 0.0
+                           for c in line.chars]))
+    spans = sorted((lo(c.box), hi(c.box)) for c in line.chars)
+    gaps, cur = [], lo(lb)
+    for a, b in spans:
+        if a - cur >= 0.7 * size:
+            gaps.append((cur, a))
+        cur = max(cur, b)
+    if hi(lb) - cur >= 0.7 * size:
+        gaps.append((cur, hi(lb)))
+    out = []
+    for a, b in gaps:
+        n = min(3, max(1, round((b - a) / size)))
+        gb = Box(lb.x0, a, lb.x1, b) if v else Box(a, lb.y0, b, lb.y1)
+        for cell in split_cells(gb, n, v):
+            sub = ink[cell.y0 - lb.y0:cell.y1 - lb.y0, cell.x0 - lb.x0:cell.x1 - lb.x0]
+            if sub.size and ref > 0 and sub.mean() >= 0.3 * ref:
+                out.append(cell)
+    return out
+
+
+def low_score_cells(lbox: Box, ref_size: float | None) -> list[Box]:
+    """辨識分數太低的整行：依字的大小切成字格（沒有參考大小時以短邊當字的大小）。"""
+    vertical = lbox.h > lbox.w
+    size = ref_size or float(min(lbox.w, lbox.h))
+    n = min(8, max(1, round(max(lbox.w, lbox.h) / max(size, 1.0))))
+    return split_cells(lbox, n, vertical)
+
+
 class RapidOCREngine:
     name = "rapidocr"
 
-    def __init__(self, min_line_score: float = 0.3):
-        from rapidocr import RapidOCR  # 延遲匯入，讓測試不必載入模型
+    def __init__(self, min_line_score: float = 0.5, params: dict | None = None):
+        from rapidocr import LangRec, ModelType, OCRVersion, RapidOCR  # 延遲匯入，讓測試不必載入模型
 
-        self._engine = RapidOCR(params={"Global.log_level": "error"})
+        # 設定檔裡寫字串（"PP-OCRv5"、"server"），RapidOCR 要求列舉值，這裡轉換
+        enums = {"Rec.ocr_version": OCRVersion, "Rec.model_type": ModelType, "Rec.lang_type": LangRec,
+                 "Det.ocr_version": OCRVersion, "Det.model_type": ModelType}
+        params = {k: (enums[k](v) if k in enums and isinstance(v, str) else v) for k, v in (params or {}).items()}
+        # text_score=0：辨識分數低的行也要拿到（當成「未讀區塊」），是否當成文字由 min_line_score 決定。
+        # RapidOCR 內建的 text_score 預設 0.5，所以 2026-12-09 以前實際生效的門檻是 0.5（設定檔寫的 0.3 沒有作用）。
+        self._engine = RapidOCR(params={"Global.log_level": "error", "Global.text_score": 0.0, **params})
         self.min_line_score = min_line_score
 
     def read(self, image: np.ndarray) -> OCRResult:
         t0 = time.perf_counter()
-        img = np.ascontiguousarray(np.asarray(image)[..., :3][..., ::-1])  # RGB → BGR
+        rgb = np.asarray(image)[..., :3]
+        img = np.ascontiguousarray(rgb[..., ::-1])  # RGB → BGR
         r = self._engine(img, return_word_box=True)
         lines: list[OCRLine] = []
         if r.txts is None:
             return OCRResult([], time.perf_counter() - t0)
         words = r.word_results or [None] * len(r.txts)
+        low: list[Box] = []
+        has_words: dict[int, bool] = {}
         for text, score, quad, wr in zip(r.txts, r.scores, r.boxes, words):
-            if float(score) < self.min_line_score:
-                continue
             lbox = Box.from_quad(quad)
+            if float(score) < self.min_line_score or not text.strip():
+                low.append(lbox)
+                continue
             chars: list[OCRChar] = []
             if wr:
                 for item in wr:
@@ -89,10 +161,17 @@ class RapidOCREngine:
                         chars.append(OCRChar(ch, sc, Box.from_quad(q)))
                     else:  # 英數詞：平均切分
                         chars.extend(split_line_evenly(ch, Box.from_quad(q), sc))
-            if "".join(c.char for c in chars) != text:
+            exact = "".join(c.char for c in chars) == text
+            if not exact:
                 chars = split_line_evenly(text, lbox, float(score))
-            lines.append(OCRLine(text, float(score), lbox, chars, line_orientation(lbox, chars)))
-        return OCRResult(merge_row_lines(lines), time.perf_counter() - t0)
+            ln = OCRLine(text, float(score), lbox, chars, line_orientation(lbox, chars))
+            has_words[id(ln)] = exact and bool(wr)
+            lines.append(ln)
+        unread = [c for ln in lines for c in line_gaps(ln, rgb, has_words[id(ln)])]
+        sizes = [char_size(ln) for ln in lines]
+        ref = float(np.median(sizes)) if sizes else None
+        unread += [c for b in low for c in low_score_cells(b, ref)]
+        return OCRResult(merge_row_lines(lines), time.perf_counter() - t0, unread)
 
 
 def _join(lines: list[OCRLine], orientation: str) -> OCRLine:
@@ -182,7 +261,7 @@ def read_region(engine: "OCREngine", image: np.ndarray, box: Box, pad: int) -> O
     lines = [OCRLine(l.text, l.score, sh(l.box), [OCRChar(c.char, c.score, sh(c.box)) for c in l.chars],
                      l.orientation)
              for l in r.lines]
-    return OCRResult(merge_row_lines(lines), r.elapsed_s)
+    return OCRResult(merge_row_lines(lines), r.elapsed_s, [sh(b) for b in r.unread])
 
 
 class StaticOCREngine:
@@ -201,8 +280,13 @@ class StaticOCREngine:
         return r
 
 
-def make_engine(cfg: dict) -> OCREngine:
-    name = cfg.get("ocr", {}).get("engine", "rapidocr")
+def make_engine(cfg: dict, key: str = "ocr") -> OCREngine:
+    """key="ocr"：修正迴圈用的 OCR；key="ocr2"：交叉驗證用的第二個 OCR（只評分）。"""
+    c = cfg.get(key) or {}
+    name = c.get("engine", "rapidocr")
     if name == "rapidocr":
-        return RapidOCREngine(cfg.get("ocr", {}).get("min_line_score", 0.3))
-    raise ValueError(f"未知的 OCR 引擎：{name}（PaddleOCR／Tesseract 為待接點）")
+        eng = RapidOCREngine(c.get("min_line_score", 0.5), c.get("params"))
+        if c.get("label"):
+            eng.name = c["label"]
+        return eng
+    raise ValueError(f"未知的 OCR 引擎：{name}")

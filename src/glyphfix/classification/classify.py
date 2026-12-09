@@ -152,7 +152,40 @@ def candidate_lines(ocr: OCRResult) -> list[OCRLine]:
                 chars = [c for l in parts for c in l.chars]
                 for order in _char_orders(chars, float(np.median([char_size(l) for l in parts]))):
                     add(order, parts, o)
+    _add_mixed(ocr.lines, add)
     return out
+
+
+def _add_mixed(lines: list[OCRLine], add) -> None:
+    """不同方向的 2–3 行組合（直書接橫書等），行與行要緊鄰（間隙 < 1 個字）、字的大小相近。
+
+    2026-12-09 v4：「濱海公路」被畫成直書「濱海」加橫書「公路」，同方向組合接不起來，
+    修正後 OCR 只選到其中一段而判失敗。閱讀順序：上到下；左右並排時左到右。
+    """
+    from itertools import combinations
+
+    from glyphfix.detection.ocr import char_size
+
+    multi = [l for l in lines if len(l.chars) >= 2]
+    if len(multi) < 2:
+        return
+
+    def near(a: OCRLine, b: OCRLine) -> bool:
+        s = max(char_size(a), char_size(b))
+        if min(char_size(a), char_size(b)) < 0.6 * s:
+            return False
+        gx = max(a.box.x0, b.box.x0) - min(a.box.x1, b.box.x1)
+        gy = max(a.box.y0, b.box.y0) - min(a.box.y1, b.box.y1)
+        return gx < s and gy < s
+
+    for k in (2, 3):
+        for combo in combinations(multi, k):
+            if len({l.orientation for l in combo}) < 2:
+                continue        # 同方向的組合已在上面處理
+            if not all(any(near(a, b) for b in combo if b is not a) for a in combo):
+                continue
+            seq = sorted(combo, key=lambda l: (l.box.y0, l.box.x0))
+            add([c for l in seq for c in l.chars], list(seq), "h")
 
 
 def select_line(target: str, ocr: OCRResult, variants: VariantTable) -> OCRLine | None:
@@ -270,6 +303,170 @@ def _estimate_missing_boxes(boxes: list[Box | None], orientation: str = "h") -> 
     return out
 
 
+UNREAD = "□"
+
+
+def _overlap(a: Box, b: Box) -> float:
+    """a 被 b 覆蓋的面積比例。"""
+    iw = min(a.x1, b.x1) - max(a.x0, b.x0)
+    ih = min(a.y1, b.y1) - max(a.y0, b.y0)
+    return 0.0 if iw <= 0 or ih <= 0 or a.w <= 0 or a.h <= 0 else iw * ih / (a.w * a.h)
+
+
+def _adjacent(b: Box, refs: list[Box], size: float) -> bool:
+    """b 是否和 refs 中某個字排在同一列或同一欄，而且緊鄰（間隙 < 0.8 個字）。"""
+    cx, cy = (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2
+    for r in refs:
+        rx, ry = (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
+        gap_x = max(r.x0, b.x0) - min(r.x1, b.x1)
+        gap_y = max(r.y0, b.y0) - min(r.y1, b.y1)
+        if abs(cy - ry) < 0.4 * size and gap_x < 0.8 * size:
+            return True
+        if abs(cx - rx) < 0.4 * size and gap_y < 0.8 * size:
+            return True
+    return False
+
+
+def leftover_lines(line: OCRLine, lines: list[OCRLine], target: str, variants: VariantTable) -> list[OCRLine]:
+    """選定行以外、緊貼文字區、而且一半以上是目標字（或其簡繁對應字）的其他 OCR 行：畫面上重複出現的舊字。
+
+    2026-12-09 人工評分：「濱海公路」修正後，OCR 選到重排的「濱海公路」那一行，
+    上方沒擦掉的直書「滨海」被忽略，自動評分判成功，人工判錯。
+    """
+    from glyphfix.detection.ocr import char_size
+
+    used = {id(p) for p in (line.parts or [line])}
+    tset = set(target)
+    s0 = char_size(line)
+    out = []
+    for ln in lines:
+        if id(ln) in used or not ln.chars:
+            continue
+        like = sum(1 for c in ln.chars if c.char in tset or any(variants.is_st_confusion(t, c.char) for t in tset))
+        if like < max(1, (len(ln.chars) + 1) // 2):
+            continue
+        if char_size(ln) < 0.85 * s0:
+            # 比主文字小的行是副標或背景文字，不是殘留（「衛生紙特價」上方的小字、「手工皂」後方模糊的「手」）
+            continue
+        s = max(s0, char_size(ln))
+        gx = max(ln.box.x0, line.box.x0) - min(ln.box.x1, line.box.x1)
+        gy = max(ln.box.y0, line.box.y0) - min(ln.box.y1, line.box.y1)
+        if (gx < 0 and gy < 0.5 * s) or (gy < 0 and gx < 0.5 * s):   # 一個方向重疊、另一方向間隙 < 0.5 個字
+            out.append(ln)
+    return out
+
+
+def attach_unread(line: OCRLine, unread: list[Box], read_boxes: list[Box],
+                  leftovers: list[OCRLine] | None = None) -> OCRLine:
+    """把緊鄰目標文字行的「未讀區塊」以「□」插入行內（依閱讀順序），讓它們計入 CER 並交給修正程式。
+
+    2026-12-09 人工目視評分發現：OCR 讀不出來的假字常被直接略過（「鬱金香花展」左欄頂端的假字、
+    「犇羴鱻火鍋」上排的假字），自動評分因此把「畫面上還留著假字」判成成功或把字框估錯位置。
+    條件從嚴：大小 0.5–1.8 個字、與行內的字（或已接上的未讀區塊）同列／同欄且間隙 < 0.8 個字、
+    不與任何已讀到的字重疊超過 30%。插入位置：與最近的字同列（或同欄）時插在它前後；
+    在另一列（或另一欄）時，依閱讀順序（橫書上到下、直書右到左）插在整行的最前面或最後面。
+    在另一列的未讀區塊會讓版面變成多行（layout = multi），修正時逐字處理。
+    """
+    leftovers = leftovers or []
+    if (not unread and not leftovers) or not line.chars:
+        return line
+    size = float(np.median([max(c.box.w, c.box.h) for c in line.chars]))
+    cands = [u for u in unread
+             if 0.5 * size <= max(u.w, u.h) <= 1.8 * size and min(u.w, u.h) >= 0.3 * size
+             and all(_overlap(u, r) <= 0.3 for r in read_boxes)]
+    got: list[Box] = []
+    changed = True
+    while changed:
+        changed = False
+        for u in cands:
+            if u in got or any(_overlap(u, g) > 0.5 for g in got):
+                continue
+            if _adjacent(u, [c.box for c in line.chars] + got, size):
+                got.append(u)
+                changed = True
+    extra = [OCRChar(UNREAD, 0.0, u) for u in got] + [c for ln in leftovers for c in ln.chars]
+    if not extra:
+        return line
+
+    def center(b: Box) -> tuple[float, float]:
+        return (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2
+
+    parts = line.parts or [line]
+    part_of = {id(c): p for p in parts for c in p.chars}
+    keys: list[tuple[float, float]] = [(float(i), 0.0) for i in range(len(line.chars))]
+    items = list(line.chars)
+    off_row: list[OCRChar] = []
+    for uc in extra:
+        u = uc.box
+        ux, uy = center(u)
+        i = min(range(len(line.chars)), key=lambda k: (center(line.chars[k].box)[0] - ux) ** 2
+                + (center(line.chars[k].box)[1] - uy) ** 2)
+        c = line.chars[i]
+        cx, cy = center(c.box)
+        p = part_of.get(id(c), line)
+        o = p.orientation
+        along, across = (ux - cx, uy - cy) if o == "h" else (uy - cy, ux - cx)
+        if abs(across) < 0.4 * size:
+            keys.append((i - 0.5 if along < 0 else i + 0.5, ux if o == "h" else uy))
+        else:
+            idx = [k for k, ch in enumerate(line.chars) if part_of.get(id(ch), line) is p]
+            before = across < 0 if o == "h" else across > 0   # 橫書：在上一列；直書：在右一欄
+            sec = ux + uy      # 另一列（欄）的字：排成一列時依 x、排成一欄時依 y，兩種都由這個和決定
+            keys.append((min(idx) - 0.5, sec) if before else (max(idx) + 0.5, sec))
+            off_row.append(uc)
+        items.append(uc)
+    order = sorted(range(len(items)), key=lambda k: keys[k])
+    chars = [items[k] for k in order]
+    new_parts = list(line.parts)
+    if off_row:
+        ob = Box.union([c.box for c in off_row])
+        new_parts = (list(line.parts) or [line]) + [OCRLine("".join(c.char for c in off_row), 0.0, ob, off_row,
+                                                             "h" if ob.w >= ob.h else "v")]
+    return OCRLine("".join(c.char for c in chars), line.score, Box.union([line.box] + [c.box for c in extra]),
+                   chars, line.orientation, new_parts)
+
+
+def _fit_clipped_runs(boxes: list[Box | None], estimated: list[bool], w: int, h: int) -> list[Box | None]:
+    """估計字框有一半以上落在畫面外時，把它和同一列（或欄）相鄰的字一起，在畫面內的範圍平均重新切格。
+
+    v4（2026-12-09）：「犇羴鱻火鍋」上排只偵測到 2 個未讀區塊，第 3 個字的估計框被推到畫面左緣外，
+    裁切後只剩窄窄一條，貼上的「犇」被擠成小字。改成 3 個字平分上排的範圍。
+    """
+    out = list(boxes)
+
+    def visible(b: Box) -> float:
+        c = b.expand(0.0, w, h)
+        return max(0, c.w) * max(0, c.h) / max(1, b.w * b.h)
+
+    for i, b in enumerate(boxes):
+        if b is None or not estimated[i] or visible(b) >= 0.5:
+            continue
+        cy, cx = (b.y0 + b.y1) / 2, (b.x0 + b.x1) / 2
+        horiz = True
+        nb = next((boxes[j] for j in (i + 1, i - 1) if 0 <= j < len(boxes) and boxes[j] is not None), None)
+        if nb is not None:
+            horiz = abs((nb.x0 + nb.x1) / 2 - cx) >= abs((nb.y0 + nb.y1) / 2 - cy)
+        same = (lambda o: o is not None and abs(((o.y0 + o.y1) / 2) - cy) < 0.5 * max(1, b.h)) if horiz else \
+               (lambda o: o is not None and abs(((o.x0 + o.x1) / 2) - cx) < 0.5 * max(1, b.w))
+        lo = hi = i
+        while lo - 1 >= 0 and same(boxes[lo - 1]):
+            lo -= 1
+        while hi + 1 < len(boxes) and same(boxes[hi + 1]):
+            hi += 1
+        run = list(range(lo, hi + 1))
+        inside = [boxes[j] for j in run if visible(boxes[j]) >= 0.5]
+        if len(run) < 2 or not inside:
+            continue
+        u = Box.union(inside).expand(0.0, w, h)
+        n = len(run)
+        for k, j in enumerate(run):
+            if horiz:
+                out[j] = Box(u.x0 + round(u.w * k / n), u.y0, u.x0 + round(u.w * (k + 1) / n), u.y1)
+            else:
+                out[j] = Box(u.x0, u.y0 + round(u.h * k / n), u.x1, u.y0 + round(u.h * (k + 1) / n))
+    return out
+
+
 def _is_subset_glyph(m, th: Thresholds) -> bool:
     return (m.precision >= th.subset_precision
             and th.missing_recall_min <= m.recall < th.missing_recall_max)
@@ -282,6 +479,7 @@ def analyze(target: str, ocr: OCRResult, image: np.ndarray, font_path: str,
         errs = [CharError(ErrorType.MISSING_CHAR, i, ch, None, None, {"reason": "找不到任何對應的 OCR 行"})
                 for i, ch in enumerate(target)]
         return Analysis(target, "", None, [None] * len(target), errs)
+    selected = line
 
     refined = refine_char_boxes(image, line)
     chars = [OCRChar(c.char, c.score, b) for c, b in zip(line.chars, refined)]
@@ -293,12 +491,18 @@ def analyze(target: str, ocr: OCRResult, image: np.ndarray, font_path: str,
         if kept:
             chars = kept
     line = OCRLine("".join(c.char for c in chars), line.score, line.box, chars, line.orientation, line.parts)
+    left = leftover_lines(selected, ocr.lines, target, variants)
+    if all(is_cjk(ch) for ch in target):
+        left = [OCRLine(l.text, l.score, l.box, [c for c in l.chars if is_cjk(c.char)], l.orientation) for l in left]
+    line = attach_unread(line, ocr.unread, [c.box for ln in ocr.lines for c in ln.chars], left)
     ops = align(target, line.text, variants.is_acceptable)
     boxes: list[Box | None] = [None] * len(target)
     for o in ops:
         if o.t_idx is not None and o.p_idx is not None:
             boxes[o.t_idx] = line.chars[o.p_idx].box
+    estimated = [b is None for b in boxes]
     boxes = _estimate_missing_boxes(boxes, line.orientation)
+    boxes = _fit_clipped_runs(boxes, estimated, image.shape[1], image.shape[0])
 
     errors: list[CharError] = []
     for o in ops:

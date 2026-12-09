@@ -14,7 +14,17 @@ fonts:
 
 ocr:
   engine: rapidocr          # rapidocr | static（測試用）
-  min_line_score: 0.3
+  min_line_score: 0.5   # 2026-12-09 起明確設定；先前 RapidOCR 內建 text_score=0.5 已先過濾，0.3 實際沒有作用
+
+# 第二個 OCR（v4，2026-12-09）：交叉驗證用，只給最終結果打第二份分數，不參與修正迴圈。
+# 同一套文字偵測，辨識模型換成 PP-OCRv5 server（Apache-2.0，第一次使用時自動下載約 81 MB）。
+ocr2:
+  engine: rapidocr
+  label: rapidocr-ppocrv5-server
+  min_line_score: 0.5
+  params:
+    Rec.ocr_version: PP-OCRv5
+    Rec.model_type: server
 
 classification:
   # 字形比對先把兩邊骨架化（筆畫細化成 1 像素），所以不受字重影響。
@@ -88,8 +98,14 @@ strategies:
     max_retries: 2
     escalate: {dilation: 0.05, guidance: 0.00, denoise: 0.05}
 
+# v4（2026-12-09，看過 v3 結果後才加入，報告中需註明）：擴散重繪（D、C 與 D 的消融組）逐張選 denoise。
+# 每輪由高到低試，取第一個通過文字與背景檢查的值；取代策略表的 denoise 與 calibration.json 的上限。
+# 消融組「D-fixdn」維持 v3 做法（策略表 denoise，以 calibration.json 為上限）。P 組不用擴散，不受影響。
+repair:
+  denoise_candidates: [0.3, 0.5, 0.7]
+
 acceptance:
-  min_cer_gain: 0.0001      # 新 CER 必須嚴格小於舊 CER
+  min_cer_gain: 0.0001     # 新 CER 必須嚴格小於舊 CER
   min_ssim_outside: 0.97    # 遮罩外 SSIM 下限
   max_lpips_outside: 0.05   # 遮罩外 LPIPS 上限（未安裝 lpips 時跳過並記錄）
 

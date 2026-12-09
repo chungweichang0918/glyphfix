@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +88,9 @@ class GlyphFixPipeline:
         self.max_target_len = int(loop.get("max_target_len", 16))
         self.max_iter = int(loop.get("max_iterations", 3))
         self.patience = int(loop.get("patience", 2))
+        # v4（2026-12-09，看過 v3 結果後加入）：逐張選 denoise。每輪由高到低試這些值，取第一個（最高）通過
+        # 文字與背景檢查者；都不通過時該輪不接受。None 表示用策略表的 denoise（v3 的做法）。
+        self.denoise_candidates: list[float] | None = None
 
     # ---- 評分 ----
     def analyze(self, target: str, image: np.ndarray) -> Analysis:
@@ -96,12 +99,17 @@ class GlyphFixPipeline:
         第二階段的理由：全圖 OCR 對高筆畫字較不穩（合成樣本實測「鬱金香花展」全圖讀成
         「楂木」+「金香花展」，裁切重讀則正確），若不重讀，正確的修正會被誤拒。
         """
-        a = analyze(target, self.ocr.read(image), image, self.font_path, self.variants, self.th)
+        r1 = self.ocr.read(image)
+        a = analyze(target, r1, image, self.font_path, self.variants, self.th)
         if (not self.two_stage_ocr or not a.errors or not getattr(self.ocr, "supports_crop", True)
                 or a.line_box is None):
             return a
-        lb = a.line_box
+        # 裁切範圍也要涵蓋多出來的字（未讀區塊、殘留的舊字），否則重讀時被切掉，假字就「消失」了
+        lb = Box.union([a.line_box] + [e.box for e in a.errors if e.box is not None])
         r2 = read_region(self.ocr, image, lb, max(20, int(lb.h * 0.4)))
+        # 全圖找到的未讀區塊也帶進第二階段：裁切範圍可能切掉它們，否則重讀會「看不到」假字而誤判成功。
+        # 第二階段讀到字的位置，attach_unread 會因重疊而略過，不會重複計算。
+        r2.unread = r2.unread + list(r1.unread)
         a2 = analyze(target, r2, image, self.font_path, self.variants, self.th)
         c1 = cer(target, a.observed, self.variants)
         c2 = cer(target, a2.observed, self.variants) if a2.line is not None else float("inf")
@@ -113,8 +121,12 @@ class GlyphFixPipeline:
                      st.confused, st.confusable, len(a.errors))
 
     def text_mask(self, a: Analysis, shape: tuple[int, int]) -> np.ndarray:
-        """目標文字所在區域（字框聯集）；背景保留指標只算此區域以外。"""
-        boxes = [b for b in a.char_boxes if b is not None]
+        """目標文字所在區域（字框聯集，含多出來的字）；背景保留指標只算此區域以外。
+
+        v4（2026-12-09）起也包含錯誤字框（多字、未讀區塊、殘留舊字）：擦掉多出來的字是預期中的文字修改，
+        不該算成背景被破壞（「鬱金香花展」擦掉多出的「郁」後文字正確，卻因背景 SSIM 0.948 被拒）。
+        """
+        boxes = [b for b in a.char_boxes if b is not None] + [e.box for e in a.errors if e.box is not None]
         return boxes_to_mask((shape[1], shape[0]), boxes, 0.0) > 0
 
     # ---- 主迴圈 ----
@@ -156,15 +168,28 @@ class GlyphFixPipeline:
                 attempts[k] = attempts.get(k, 0) + 1
 
             t1 = time.perf_counter()
-            cand, allowed = self.inpainter.inpaint(img, plans, prompt, seed + it + 1)
-            a2 = self.analyze(target, cand)
-            new = self.score(a2)
-            # 背景保留：與「第一張生成圖」比較，只算文字區以外（含遮罩外擴的環狀區）
-            ssim_bg = ssim_outside_mask(image, cand, bg_mask)
-            lp = lpips_outside_mask(image, cand, bg_mask)
-            text_ok = new.cer <= cur.cer - self.min_gain or (new.cer == cur.cer == 0 and new.n_errors < cur.n_errors)
-            bg_ok = ssim_bg >= self.min_ssim and (lp is None or lp <= self.max_lpips)
-            accepted = bool(text_ok and bg_ok)
+            values = sorted(self.denoise_candidates, reverse=True) if self.denoise_candidates else [None]
+            tries = []
+            for v in values:
+                ps = plans if v is None else [replace(p, denoise=float(v)) for p in plans]
+                cand, allowed = self.inpainter.inpaint(img, ps, prompt, seed + it + 1)
+                a2 = self.analyze(target, cand)
+                new = self.score(a2)
+                # 背景保留：與「第一張生成圖」比較，只算文字區以外（含遮罩外擴的環狀區）
+                ssim_bg = ssim_outside_mask(image, cand, bg_mask)
+                lp = lpips_outside_mask(image, cand, bg_mask)
+                text_ok = new.cer <= cur.cer - self.min_gain or (new.cer == cur.cer == 0 and new.n_errors < cur.n_errors)
+                bg_ok = ssim_bg >= self.min_ssim and (lp is None or lp <= self.max_lpips)
+                accepted = bool(text_ok and bg_ok)
+                if v is not None:
+                    tries.append({"denoise": v, "observed": new.observed, "cer": round(new.cer, 4),
+                                  "ssim_outside_text": round(ssim_bg, 4), "accepted": accepted})
+                if accepted:
+                    break
+            if tries:
+                rec["denoise_tries"] = tries
+                rec["denoise_chosen"] = tries[-1]["denoise"] if accepted else None
+            rec["n_inpaint"] = max(1, len(tries))
             rec.update({
                 "candidate": new.to_dict(), "before": cur.to_dict(),
                 "ssim_outside_text": round(ssim_bg, 4),

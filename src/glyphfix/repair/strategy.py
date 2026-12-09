@@ -79,6 +79,18 @@ def build_plans(analysis: Analysis, strategies: dict[ErrorType, Strategy],
                 wb = Box(min(ob.x0, line_box.x0), line_box.y0, max(ob.x1, line_box.x1), line_box.y1)
             plans.append(RepairPlan(lead, wb.expand(s.dilation, w, h), analysis.target,
                                     wb, s.guidance, s.denoise, n, wb, layout))
+            # 整行範圍之外的多字（未讀區塊、殘留的舊字）另外擦除，否則整行重排後它們還留在畫面上
+            # （v4，2026-12-09；擦除計畫排在後面，不會蓋掉剛重排的整行）
+            for e in analysis.errors:
+                if e.type != ErrorType.EXTRA_CHAR or e.box is None or _inside(e.box, wb):
+                    continue
+                eb = e.box.expand(0.0, w, h)
+                se = strategies[e.type]
+                ne = attempts.get(error_key(e), 0)
+                if eb.w >= 4 and eb.h >= 4 and ne < se.max_retries:
+                    sa = se.at_attempt(ne)
+                    plans.append(RepairPlan(e, eb.expand(sa.dilation, w, h), "", eb, sa.guidance, sa.denoise,
+                                            ne, line_box, layout))
         return plans
 
     for e in analysis.errors:
@@ -98,6 +110,12 @@ def build_plans(analysis: Analysis, strategies: dict[ErrorType, Strategy],
         plans.append(RepairPlan(e, eb.expand(s.dilation, w, h), glyph, eb,
                                 s.guidance, s.denoise, n, line_box, layout))
     return plans
+
+
+def _inside(a: Box, b: Box) -> bool:
+    """a 的中心是否落在 b 內。"""
+    cx, cy = (a.x0 + a.x1) / 2, (a.y0 + a.y1) / 2
+    return b.x0 <= cx <= b.x1 and b.y0 <= cy <= b.y1
 
 
 def error_key(e: CharError) -> str:

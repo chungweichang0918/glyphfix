@@ -100,6 +100,9 @@ class OCRLine:
 class OCRResult:
     lines: list[OCRLine]
     elapsed_s: float = 0.0
+    # 偵測到文字、卻沒有讀成字的區塊（每個大約一個字大小）：辨識分數太低的整行（切成字格），
+    # 以及已讀行內沒有對應任何字的空段。見 detection/ocr.py 的 line_gaps、low_score_cells。
+    unread: list[Box] = field(default_factory=list)
 
 
 @dataclass

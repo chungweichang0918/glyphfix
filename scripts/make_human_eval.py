@@ -8,6 +8,8 @@
 
 用法：
   python scripts/make_human_eval.py --results results/gpu --out results/human_eval
+  # 第 2 輪（v4）：只放修正結果和上一版不同的題目（--previous 指向上一版的結果資料夾）
+  python scripts/make_human_eval.py --results results/gpu --previous results/gpu_v3 --round 2 --out results/human_eval_r2
 """
 from __future__ import annotations
 
@@ -22,17 +24,35 @@ SLOTS = ["甲", "乙", "丙"]
 SEED = 20261209
 
 
-def build_items(results: Path) -> list[dict]:
+def _same_image(a: Path, b: Path) -> bool:
+    import numpy as np
+    from PIL import Image
+
+    if not b.exists():
+        return False
+    x, y = np.asarray(Image.open(a).convert("RGB")), np.asarray(Image.open(b).convert("RGB"))
+    return x.shape == y.shape and bool((x == y).all())
+
+
+def build_items(results: Path, previous: Path | None = None, seeds: set[int] | None = None,
+                seed: int = SEED) -> list[dict]:
+    """previous 有值時（第 2 輪）：只放 P／D／C 至少一組的最終圖和上一版不同的題目（新種子的圖一律算不同）。
+    A 組初始正確的圖會略過；但上一版沒有、這一版新加的題目仍會放入。"""
     items = []
     for p in sorted((results / "A").glob("*_rec.json")):
         a = json.loads(p.read_text(encoding="utf-8"))
-        if a.get("success"):
-            continue   # 原圖已正確：各組都沒有修改，不需評分
+        if seeds is not None and a["seed"] not in seeds:
+            continue
         key = f"{a['id']}_s{a['seed']}"
         if not all((results / g / f"{key}.png").exists() for g in GROUPS):
             continue
+        if a.get("success") and (previous is None or all(_same_image(results / g / f"{key}.png", results / "A" / f"{key}.png") for g in GROUPS)):
+            continue   # 原圖已正確（第 2 輪起：且各組都沒有修改），不需評分
+        if previous is not None and all(_same_image(results / g / f"{key}.png", previous / g / f"{key}.png")
+                                        for g in GROUPS):
+            continue   # 和上一輪評過的圖完全相同
         items.append({"key": key, "target": a["target"]})
-    rng = random.Random(SEED)
+    rng = random.Random(seed)
     rng.shuffle(items)
     for it in items:
         order = GROUPS[:]
@@ -45,12 +65,20 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--results", default="results/gpu")
     ap.add_argument("--out", default="results/human_eval")
+    ap.add_argument("--previous", default=None, help="上一輪評分用的結果資料夾（第 2 輪只放有改變的題目）")
+    ap.add_argument("--round", type=int, default=1)
+    ap.add_argument("--seeds", default=None, help="只放這些種子，例如 0 或 0,1")
     args = ap.parse_args()
     results, out = Path(args.results).resolve(), Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    items = build_items(results)
+    seeds = {int(s) for s in args.seeds.split(",")} if args.seeds else None
+    items = build_items(results, Path(args.previous).resolve() if args.previous else None, seeds,
+                        SEED + (args.round - 1))
     rel = Path(os.path.relpath(results, out)).as_posix()
-    html = TEMPLATE.replace("__ITEMS__", json.dumps(items, ensure_ascii=False)).replace("__REL__", rel)
+    csv_name = "human_eval.csv" if args.round == 1 else f"human_eval_r{args.round}.csv"
+    html = (TEMPLATE.replace("__ITEMS__", json.dumps(items, ensure_ascii=False)).replace("__REL__", rel)
+            .replace("__STORE__", f"glyphfix_human_eval_v{args.round}").replace("__CSV__", csv_name)
+            .replace("__ROUND__", "" if args.round == 1 else f"（第 {args.round} 輪）"))
     (out / "index.html").write_text(html, encoding="utf-8")
     print(f"{len(items)} 題 × {len(GROUPS)} 張 → {out / 'index.html'}")
 
@@ -59,7 +87,7 @@ TEMPLATE = r"""<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
-<title>GlyphFix 人工目視評分</title>
+<title>GlyphFix 人工目視評分__ROUND__</title>
 <style>
   body { font-family: "Microsoft JhengHei", "Noto Sans TC", sans-serif; margin: 0; background: #f4f4f2; color: #222; }
   header { background: #fff; padding: 12px 20px; border-bottom: 1px solid #ddd; display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
@@ -90,7 +118,7 @@ TEMPLATE = r"""<!DOCTYPE html>
 </head>
 <body>
 <header>
-  <h1>GlyphFix 人工目視評分（盲測）</h1>
+  <h1>GlyphFix 人工目視評分（盲測）__ROUND__</h1>
   <span id="progress"></span>
   <button id="download">下載結果 CSV</button>
 </header>
@@ -121,7 +149,7 @@ TEMPLATE = r"""<!DOCTYPE html>
 <script>
 const ITEMS = __ITEMS__;
 const REL = "__REL__";
-const STORE = "glyphfix_human_eval_v1";
+const STORE = "__STORE__";
 let state = JSON.parse(localStorage.getItem(STORE) || '{"idx":0,"ans":{}}');
 const save = () => localStorage.setItem(STORE, JSON.stringify(state));
 const img = (g, key) => `${REL}/${g}/${key}.png`;
@@ -177,7 +205,7 @@ document.getElementById("download").onclick = () => {
   }
   const csv = String.fromCharCode(0xFEFF) + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(",")).join("\r\n");
   const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
-  const link = document.createElement("a"); link.href = url; link.download = "human_eval.csv"; link.click();
+  const link = document.createElement("a"); link.href = url; link.download = "__CSV__"; link.click();
 };
 if (state.idx >= ITEMS.length) state.idx = 0;
 render();

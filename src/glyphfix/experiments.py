@@ -135,9 +135,11 @@ class Context:
         from glyphfix.repair.inpainters import DiffusionInpainter, GlyphPasteInpainter
 
         c = copy.deepcopy(cfg or self.cfg)
-        typed, two_stage, paste = True, True, True
+        typed, two_stage, paste, per_image_dn = True, True, True, True
         if group == "C":
             typed = False
+        elif group == "D-fixdn":
+            per_image_dn = False
         elif group == "D-gate":
             c["acceptance"].update(min_ssim_outside=-1.0, max_lpips_outside=1e9)
         elif group == "D-glyph":
@@ -149,13 +151,25 @@ class Context:
         elif group not in ("D", "P"):
             raise ValueError(f"未知組別：{group}")
         inp = GlyphPasteInpainter(self.font) if group == "P" else DiffusionInpainter(self.backend, self.font, paste)
-        return GlyphFixPipeline(c, self.ocr, inp, self.font, use_type_strategy=typed, two_stage_ocr=two_stage)
+        pipe = GlyphFixPipeline(c, self.ocr, inp, self.font, use_type_strategy=typed, two_stage_ocr=two_stage)
+        if group != "P" and per_image_dn:
+            pipe.denoise_candidates = (c.get("repair") or {}).get("denoise_candidates")
+        return pipe
 
     def scorer(self) -> GlyphFixPipeline:
         """只用來評分（OCR + 分類），不會重繪。"""
         from glyphfix.repair.inpainters import GlyphPasteInpainter
 
         return GlyphFixPipeline(self.cfg, self.ocr, GlyphPasteInpainter(self.font), self.font)
+
+    def scorer2(self) -> GlyphFixPipeline:
+        """第二個 OCR（設定檔 ocr2）的評分器：交叉驗證用。"""
+        from glyphfix.detection.ocr import make_engine
+        from glyphfix.repair.inpainters import GlyphPasteInpainter
+
+        if getattr(self, "_ocr2", None) is None:
+            self._ocr2 = make_engine(self.cfg, "ocr2")
+        return GlyphFixPipeline(self.cfg, self._ocr2, GlyphPasteInpainter(self.font), self.font)
 
 
 def make_record(base: dict, target: str, analysis, score, variants: VariantTable, **extra) -> dict:
@@ -211,7 +225,7 @@ def generate_one(ctx: Context, rec: dict, seed: int, out_dir: Path, tag: dict | 
                       model_calls=1, iterations=0, accepted=0, status="generated",
                       seconds=round(time.perf_counter() - t0, 2), gen_seconds=round(gen_s, 2),
                       ssim_bg=1.0, lpips_bg=0.0, prompt_style=style,
-                      text_boxes=[b.to_list() if b else None for b in a.char_boxes],
+                      text_boxes=[b.to_list() if b else None for b in a.char_boxes], extra_boxes=extra_boxes(a),
                       backend=ctx.backend.describe(), analysis_version=ANALYSIS_VERSION)
     write_json(rec_path, out)
     return out
@@ -228,22 +242,27 @@ def cmd_gen(ctx: Context, args) -> None:
                   f"{o['seconds']}s", flush=True)
 
 
-REPAIR_VERSION = 3     # 1：初版；2：依版面對齊字形、直書整欄重排、denoise 由 calibrate 決定（2026-12-05）；
+REPAIR_VERSION = 4     # 1：初版；2：依版面對齊字形、直書整欄重排、denoise 由 calibrate 決定（2026-12-05）；
                        # 3：橫書整行重排的左右範圍納入 OCR 讀到的範圍（2026-12-07，「歡迎蒞臨指導」殘留「导」）
+                       # 4：v4（2026-12-09，看過 v3 結果與人工評分後）：依相鄰字筆畫選字重、擴散組逐張選 denoise、
+                       #    背景指標的文字區納入多出來的字、整行計畫外的多字另外擦除
 # denoise 比較（9c）在版本 2 執行，版本 3 只改橫書整行計畫的左右範圍，沿用其結果（報告中註明）。
 DENOISE_MIN_VERSION = 2
-ANALYSIS_VERSION = 4   # 2：直書、多行、落款；3：網格逐字閱讀順序；4：同分時優先選漏字少的組合（2026-12-05）
+ANALYSIS_VERSION = 5   # 2：直書、多行、落款；3：網格逐字閱讀順序；4：同分時優先選漏字少的組合（2026-12-05）
+                       # 5：v4（2026-12-09）：未讀區塊、殘留舊字、不同方向的多行組合、字形比對去掉遠處小墨點
+OCR2_VERSION = 1       # 第二個 OCR 交叉驗證（ocr2 設定）；分析程式改版時一併重算
 
 
 def cmd_rescore(ctx: Context, args) -> None:
-    """用目前的分析程式重新評分 A 組已生成的圖（只需 CPU，不載入擴散模型）。
+    """用目前的分析程式重新評分 A 組（與 B 組）已生成的圖（只需 CPU，不載入擴散模型）。
 
     2026-12-05 改了文字行的判讀（直書、多行、落款），之前生成的 A 組紀錄要重算，
     否則後面各組用到的字框（背景指標的遮罩）與 CER 基準會用舊版判讀。原本的讀值保留在 previous。
+    B 組（整張重生）不會被修正程式重做，v4 起也一併重新評分，讓各組用同一版分析比較。
+    （B 組只重算最終圖的分數；挑選最佳重生圖時用的是舊版分析，報告中註明。）
     """
-    root = Path(args.out) / "A"
     scorer = ctx.scorer()
-    paths = sorted(root.glob("*_rec.json"))
+    paths = sorted((Path(args.out) / "A").glob("*_rec.json")) + sorted((Path(args.out) / "B").glob("*_rec.json"))
     changed = 0
     for i, rp in enumerate(paths, 1):
         old = read_json(rp)
@@ -256,14 +275,57 @@ def cmd_rescore(ctx: Context, args) -> None:
         sc = scorer.score(a)
         base = {k: old[k] for k in ("id", "seed", "group", "difficulty", "tags") if k in old}
         new = {**old, **make_record(base, old["target"], a, sc, ctx.variants)}   # 評分欄位以新結果為準，其餘保留
-        new["text_boxes"] = [b.to_list() if b else None for b in a.char_boxes]
+        if old.get("group") == "A":
+            new["text_boxes"] = [b.to_list() if b else None for b in a.char_boxes]
+            new["extra_boxes"] = extra_boxes(a)
         new["analysis_version"] = ANALYSIS_VERSION
         new["previous"] = {"observed": old.get("observed"), "cer": old.get("cer")}
+        new.pop("ocr2", None)       # 分析改版後第二個 OCR 的分數也要重算（crosscheck）
         write_json(rp, new)
         changed += old.get("observed") != new["observed"]
         print(f"[rescore {i}/{len(paths)}] {old['id']} {old['target']}：{old.get('observed')!r}（{old.get('cer')}）"
               f" → {new['observed']!r}（{new['cer']}）版面 {new['layout']}", flush=True)
     print(f"重新評分完成：{len(paths)} 筆，讀值改變 {changed} 筆")
+
+
+def extra_boxes(a) -> list[list[int]]:
+    """不在目標字框裡的錯誤字框（多出來的字、未讀區塊、殘留舊字）：背景指標的文字區要包含它們。"""
+    known = {tuple(b.to_list()) for b in a.char_boxes if b is not None}
+    return [e.box.to_list() for e in a.errors if e.box is not None and tuple(e.box.to_list()) not in known]
+
+
+CROSSCHECK_GROUPS = ("A", "B", "C", "D", "P", "three_tests")
+
+
+def cmd_crosscheck(ctx: Context, args) -> None:
+    """用第二個 OCR（設定檔 ocr2）重新評分各組的最終圖，結果寫進每筆紀錄的 ocr2 欄位（只需 CPU）。
+
+    v4（2026-12-09）：人工評分發現單一 OCR 會高估（假字被略過）也會低估（罕用字讀不出）。
+    第二個 OCR 只用來評分，修正迴圈仍只看主 OCR，所以不會「對著評分器最佳化」。
+    """
+    root = Path(args.out)
+    sc2 = ctx.scorer2()
+    dirs = [root / g for g in CROSSCHECK_GROUPS] + sorted(p for p in root.glob("D-*") if p.is_dir())
+    n = 0
+    for d in dirs:
+        for rp in sorted(d.glob("*_rec.json")) if d.exists() else []:
+            rec = read_json(rp)
+            if (rec.get("ocr2") or {}).get("version") == [OCR2_VERSION, ANALYSIS_VERSION]:
+                continue
+            png = rp.with_name(rp.name.replace("_rec.json", ".png"))
+            if not png.exists() or not rec.get("target"):
+                continue
+            a = sc2.analyze(rec["target"], load_png(png))
+            s = sc2.score(a)
+            rec["ocr2"] = {"engine": sc2.ocr.name, "observed": s.observed, "cer": round(s.cer, 4),
+                           "n_errors": s.n_errors, "success": bool(s.cer == 0 and s.n_errors == 0),
+                           "version": [OCR2_VERSION, ANALYSIS_VERSION]}
+            write_json(rp, rec)
+            n += 1
+            agree = "一致" if rec["ocr2"]["success"] == rec.get("success") else "不一致"
+            print(f"[crosscheck {d.name}] {rec.get('id')} {rec['target']}：主 OCR {rec.get('observed')!r}"
+                  f"／第二 OCR {s.observed!r}（{agree}）", flush=True)
+    print(f"交叉驗證完成：新算 {n} 筆")
 
 
 # ---------------------------------------------------------------- B／C／D／P 與消融
@@ -290,7 +352,7 @@ def run_group_one(ctx: Context, rec: dict, seed: int, group: str, root: Path) ->
         # 舊版修正程式的結果：重做並覆寫（舊結果若要保留，請先另存）
     a_rec = read_json(a_rec_path)
     img0 = load_png(root / "A" / f"{stem}.png")
-    mask = _text_mask(img0.shape[:2], a_rec.get("text_boxes"))
+    mask = _text_mask(img0.shape[:2], (a_rec.get("text_boxes") or []) + (a_rec.get("extra_boxes") or []))
     target = rec["target_text"]
     base = {"id": rec["id"], "seed": seed, "group": group, "difficulty": rec["difficulty"], "tags": rec["tags"]}
     t0 = time.perf_counter()
@@ -322,8 +384,11 @@ def run_group_one(ctx: Context, rec: dict, seed: int, group: str, root: Path) ->
         write_json(out_dir / f"{stem}_log.json", {"id": rec["id"], "seed": seed, "group": group, **res.to_log()})
         fa = scorer.analyze(target, res.final_image)
         n_inpaint = sum(1 for it in res.iterations if "candidate" in it)
+        n_calls = sum(it.get("n_inpaint", 1) for it in res.iterations if "candidate" in it)
+        chosen = [it.get("denoise_chosen") for it in res.iterations if it.get("accepted")]
         out = make_record(base, target, fa, scorer.score(fa), ctx.variants,
-                          model_calls=1 + (0 if group == "P" else n_inpaint), iterations=n_inpaint,
+                          model_calls=1 + (0 if group == "P" else n_calls), iterations=n_inpaint,
+                          denoise_chosen=chosen if pipe.denoise_candidates else None,
                           accepted=res.n_accepted, status=res.status,
                           seconds=round(time.perf_counter() - t0, 2),
                           **background_scores(img0, res.final_image, mask))
@@ -381,9 +446,33 @@ def cmd_calibrate(ctx: Context, args) -> None:
     print(f"選定 denoise = {best['denoise']} → {Path(args.out) / 'calibration.json'}")
 
 
-def cmd_groups(ctx: Context, args) -> None:
+def select_hardest(records: list[dict], root: Path, seeds: list[int], limit: int | None) -> list[dict]:
+    """消融用樣本（v4，2026-12-09）：A 組初始有錯的圖中，初始 CER 最高的 limit 張（同分依編號）。
+
+    v3 的消融樣本是分層抽樣的前 10 張，其中 4 張一開始就正確、其餘 D 組全部修好，
+    所以「接受門檻」等元件拿掉也看不出差別。改用最難的圖，讓失敗案例進入消融比較。
+    只依 A 組（修正前）的資料挑選，不看任何修正組別的結果。
+    """
+    scored = []
+    for r in select_stratified(records, None):
+        cers = []
+        for s in seeds:
+            p = root / "A" / f"{r['id']}_s{s}_rec.json"
+            if p.exists():
+                a = read_json(p)
+                if not a.get("success"):
+                    cers.append(float(a.get("cer", 0)))
+        if cers:
+            scored.append((-max(cers), r["id"], r))
+    scored.sort(key=lambda t: (t[0], t[1]))
+    out = [t[2] for t in (scored[:limit] if limit else scored)]
+    return sorted(out, key=lambda r: r["id"])
+
+
+def cmd_groups(ctx: Context, args, recs: list[dict] | None = None) -> None:
     apply_calibration(ctx, args.out)
-    recs = select_stratified(load_jsonl(args.prompts), args.limit)
+    if recs is None:
+        recs = select_stratified(load_jsonl(args.prompts), args.limit)
     if any(g != "P" for g in args.groups):   # P 組只貼字形、不用擴散模型，可以在沒有 GPU 的執行階段跑
         precompute(ctx, [repair_prompt_of(r) for r in recs] + ([prompt_of(r) for r in recs] if "B" in args.groups else []))
     root = Path(args.out)
@@ -397,9 +486,14 @@ def cmd_groups(ctx: Context, args) -> None:
                           f"{o['seconds']}s", flush=True)
 
 
+ABLATIONS = ["D-gate", "D-glyph", "D-reread", "D-subset", "D-fixdn"]
+
+
 def cmd_ablations(ctx: Context, args) -> None:
-    args.groups = ["D-gate", "D-glyph", "D-reread", "D-subset"]
-    cmd_groups(ctx, args)
+    args.groups = ABLATIONS
+    recs = select_hardest(load_jsonl(args.prompts), Path(args.out), args.seeds, args.limit)
+    print(f"[ablations] 樣本（A 組初始 CER 最高的 {len(recs)} 張）：{', '.join(r['id'] for r in recs)}", flush=True)
+    cmd_groups(ctx, args, recs)
 
 
 # ---------------------------------------------------------------- 參數比較
@@ -472,6 +566,7 @@ def cmd_denoise(ctx: Context, args) -> None:
             st["escalate"] = {"dilation": 0.0, "guidance": 0.0, "denoise": 0.0}
         cfg["loop"]["max_iterations"] = 1
         pipe = ctx.pipeline("D", cfg)
+        pipe.denoise_candidates = None      # 9c 是固定 denoise 的比較，不用 v4 的逐張選擇
         for i, a in enumerate(wrong, 1):
             stem = f"{a['id']}_s{a['seed']}"
             rec_path = root / "denoise" / str(value) / f"{stem}_rec.json"
@@ -632,7 +727,11 @@ def _corpus(recs: list[dict]) -> dict:
     conf, confable = sum(r["st_confused"] for r in recs), sum(r["st_confusable"] for r in recs)
     ss = [r["ssim_bg"] for r in recs if r.get("ssim_bg") is not None]
     lp = [r["lpips_bg"] for r in recs if r.get("lpips_bg") is not None]
+    o2 = [r for r in recs if r.get("ocr2")]
     return {"n": n, "cer": edits / chars, "success": sum(r["success"] for r in recs) / n,
+            "success_ocr2": (sum(r["ocr2"]["success"] for r in o2) / len(o2)) if o2 else None,
+            "success_both": (sum(r["success"] and r["ocr2"]["success"] for r in o2) / len(o2)) if o2 else None,
+            "ocr_agree": (sum(r["success"] == r["ocr2"]["success"] for r in o2) / len(o2)) if o2 else None,
             "stcr": (conf / confable) if confable else None,
             "ssim_bg": float(np.mean(ss)) if ss else None, "lpips_bg": float(np.mean(lp)) if lp else None,
             "model_calls": float(np.mean([r["model_calls"] for r in recs])),
@@ -699,14 +798,15 @@ def cmd_summarize(ctx: Context | None, args) -> None:
     lines = ["# 實驗結果彙總（由 glyphfix.experiments summarize 產生）", "",
              "所有數字都來自 OCR 自動評分，尚未經人工標註校正。", ""]
     if groups:
-        # 只比較各組都有的（id, seed），避免樣本不同造成的偏差
+        # 只比較各組都有的（id, seed），避免樣本不同造成的偏差。
+        # B 組只跑種子 0（v4 起種子 1 只跑 A／P／D／C），不參與共同樣本的計算；D 與 B 的比較看配對檢定。
         common = set.intersection(*[{(r["id"], r["seed"]) for r in v} for k, v in groups.items()
-                                    if k in ("A", "B", "C", "D", "P")] or [set()])
+                                    if k in ("A", "C", "D", "P")] or [set()])
         lines += [f"## 方法比較（共同樣本 {len(common)} 張）", "",
                   "| 組別 | 張數 | CER（95% CI） | 成功率（95% CI） | STCR | 文字區外 SSIM | 文字區外 LPIPS | "
                   "平均模型呼叫 | 平均耗時（秒） |", "|---|---|---|---|---|---|---|---|---|"]
         for g, recs in groups.items():
-            rs = [r for r in recs if (r["id"], r["seed"]) in common] if g in ("A", "B", "C", "D", "P") and common else recs
+            rs = [r for r in recs if (r["id"], r["seed"]) in common] if g in ("A", "C", "D", "P") and common else recs
             c = _corpus(rs)
             ci_c, ci_s = bootstrap_ci(rs, "cer"), bootstrap_ci(rs, "success")
             summary["groups"][g] = {**c, "cer_ci": ci_c, "success_ci": ci_s}
@@ -715,6 +815,14 @@ def cmd_summarize(ctx: Context | None, args) -> None:
                          f"{'（%.3f–%.3f）' % ci_s if ci_s else ''} | {_fmt(c['stcr'])} | {_fmt(c['ssim_bg'])} | "
                          f"{_fmt(c['lpips_bg'])} | {_fmt(c['model_calls'], 2)} | {_fmt(c['seconds'], 1)} |")
         lines.append("")
+        if any(summary["groups"][g].get("success_ocr2") is not None for g in summary["groups"]):
+            lines += ["## 第二個 OCR 交叉驗證（PP-OCRv5 server 辨識模型，只評分）", "",
+                      "| 組別 | 主 OCR 成功率 | 第二 OCR 成功率 | 兩者都成功 | 兩者判定一致 |", "|---|---|---|---|---|"]
+            for g, c in summary["groups"].items():
+                if c.get("success_ocr2") is not None:
+                    lines.append(f"| {g} | {_fmt(c['success'], 3)} | {_fmt(c['success_ocr2'], 3)} | "
+                                 f"{_fmt(c['success_both'], 3)} | {_fmt(c['ocr_agree'], 3)} |")
+            lines.append("")
         pairs = [("D", "C"), ("D", "B"), ("D", "P"), ("D", "A")] + [("D", g) for g in groups if g.startswith("D-")]
         rows = []
         for x, y in pairs:
@@ -775,11 +883,12 @@ def cmd_summarize(ctx: Context | None, args) -> None:
     if allrecs:
         cols = ["group", "id", "seed", "difficulty", "target", "observed", "cer", "edits", "n_target", "st_confused",
                 "st_confusable", "n_errors", "success", "model_calls", "iterations", "accepted", "status",
-                "ssim_bg", "lpips_bg", "seconds"]
+                "ssim_bg", "lpips_bg", "seconds", "ocr2_observed", "ocr2_success"]
         with open(root / "records.csv", "w", encoding="utf-8-sig", newline="") as f:
             w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
             w.writeheader()
-            w.writerows(allrecs)
+            w.writerows({**r, "ocr2_observed": (r.get("ocr2") or {}).get("observed"),
+                         "ocr2_success": (r.get("ocr2") or {}).get("success")} for r in allrecs)
     print("\n".join(lines))
 
 
@@ -802,7 +911,7 @@ def main(argv: list[str] | None = None) -> int:
     common(sub.add_parser("gen"), 30)
     p = sub.add_parser("groups"); common(p, 30)
     p.add_argument("--groups", type=lambda s: s.split(","), default=["P", "D", "C", "B"])
-    common(sub.add_parser("ablations"), 15)
+    common(sub.add_parser("ablations"), 12)
     p = sub.add_parser("sweep"); common(p, 10)
     p.add_argument("--params", type=lambda s: s.split(","), default=list(SWEEPS))
     p = sub.add_parser("denoise"); common(p, 10)
@@ -810,10 +919,11 @@ def main(argv: list[str] | None = None) -> int:
     common(sub.add_parser("summarize"))
     common(sub.add_parser("rescore"))
     common(sub.add_parser("calibrate"))
+    common(sub.add_parser("crosscheck"))
     args = ap.parse_args(argv)
     fn = {"selfcheck": cmd_selfcheck, "three-tests": cmd_three_tests, "gen": cmd_gen, "groups": cmd_groups,
           "ablations": cmd_ablations, "sweep": cmd_sweep, "denoise": cmd_denoise, "summarize": cmd_summarize,
-          "rescore": cmd_rescore, "calibrate": cmd_calibrate}[args.cmd]
+          "rescore": cmd_rescore, "calibrate": cmd_calibrate, "crosscheck": cmd_crosscheck}[args.cmd]
     fn(None if args.cmd == "summarize" else Context(), args)
     return 0
 

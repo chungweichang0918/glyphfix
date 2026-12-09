@@ -337,7 +337,8 @@ def test_untyped_missing_char_outside_image_does_not_crash(font, cfg):
     pipe = GlyphFixPipeline(cfg, StaticOCREngine([OCRResult([_vline("讀書會報", boxes)])] * 4),
                             GlyphPasteInpainter(font), font, use_type_strategy=False)
     res = pipe.run("讀書會報名", img)
-    assert res.first_analysis.errors[0].box.y0 >= img.shape[0]   # 確實落在畫面外
+    # v4 起：落在畫面外的估計框會和同一欄的字一起在畫面內平均重新切格（_fit_clipped_runs）
+    assert res.first_analysis.errors[0].box.y1 <= img.shape[0]
     assert res.final_image.shape == img.shape
     assert res.status != "success"
 
