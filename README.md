@@ -16,7 +16,8 @@ Colab 實驗結果放在 [Release `results`](https://github.com/chungweichang091
 > **目前狀態（2026-12-09）**：本機（CPU）已跑通閉環、實驗腳本與 Web App（「合成後端」：程式合成的圖 + 字形貼入）。
 > Z-Image 的生成與局部重繪已在 Colab T4 上執行第 3 版正式實驗，做法見 [docs/run-on-gpu.md](docs/run-on-gpu.md)。
 > 第 4 版（看過第 3 版結果與人工評分後的改進：未讀假字與殘留舊字的偵測、筆畫粗細比對、逐張選 denoise、
-> 第二個 OCR 交叉驗證、種子 1、以最難的圖做消融）已完成程式與本機驗證，**Colab 結果待執行**。
+> 第二個 OCR 交叉驗證、種子 1、以最難的圖做消融）已在 Colab 跑完（2026-12-11），結果在 Release；
+> 60 張中 OCR 判定修好：P 52、D 47、C 45、A 18（尚未經第 2 輪人工評分校正）。
 > Colab 固定連結：<https://colab.research.google.com/github/chungweichang0918/glyphfix/blob/main/notebooks/glyphfix_colab.ipynb>
 
 ## 1. 從零重現
