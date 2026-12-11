@@ -16,3 +16,7 @@ docs/*
 !docs/run-on-gpu.md
 
 .claude/
+
+# 報告的產出檔（由 docs/report/build.py 產生）
+docs/report/report.html
+docs/report/report.pdf
